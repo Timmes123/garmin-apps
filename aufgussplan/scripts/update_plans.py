@@ -35,34 +35,43 @@ def text(fragment):
     return html.unescape(re.sub(r"<[^>]+>", "", fragment)).strip()
 
 
+def plain(value):
+    """Typografische Striche und Anführungszeichen als einfache Zeichen, die jede Uhrenschrift kennt."""
+    for fancy, simple in (("–", "-"), ("—", "-"), ("„", '"'), ("“", '"'), ("”", '"'), ("‚", "'"), ("‘", "'"), ("’", "'")):
+        value = value.replace(fancy, simple)
+    return value
+
+
 def obermaintherme():
-    """Tabelle "Unser Aufguss- & Wohlfühlprogramm": Zeit, Name, Sauna (Temperatur), Tropfen."""
-    page = fetch("https://www.obermaintherme.de/saunaland/termine/")
-    table = re.search(r'<table class="zeitplan">(.*?)</table>', page, re.S)
-    if not table:
-        raise ValueError("Tabelle 'zeitplan' nicht gefunden")
+    """Liste "Aufguss- & Wohlfühlprogramm": je Aufguss ein Block mit Zeit, Name, Sauna, Temperatur."""
+    page = fetch("https://www.obermaintherme.de/pages/aufgussplan")
+    # Gibt es mehrere Listen (z. B. "ab 01.12."), gilt die erste, die aufgeklappt angezeigt wird
+    lists = re.split(r'class="aufgussplan-liste__title', page)
+    if len(lists) < 2:
+        raise ValueError("Liste 'aufgussplan-liste' nicht gefunden")
     entries = []
-    for row in re.findall(r"<tr>(.*?)</tr>", table.group(1), re.S):
-        cells = dict(re.findall(r'<td class="timetable-(\w+)">(.*?)</td>', row, re.S))
-        time = re.match(r"(\d{1,2})\.(\d{2})", text(cells["time"]))
-        name = text(cells["title"])
-        place = re.match(r"(.*?)\s*\((.*)\)\s*$", text(cells["description"]))
+    for intensity_from, intensity_to, block in re.findall(
+            r'class="aufgussplan-aufguss[^"]*"\s+data-intensity-from="(\d+)"\s+data-intensity-to="(\d+)"(.*?)'
+            r'aufgussplan-aufguss__intensity', lists[1], re.S):
+        cells = {key: plain(text(value)) for key, value in
+                 re.findall(r'aufgussplan-aufguss__(\w+)[^"]*">(.*?)</div>', block, re.S)}
+        time = re.match(r"(\d{1,2})\.(\d{2})", cells["time"])
         entry = {
             "t": f"{int(time.group(1)):02d}:{time.group(2)}",
-            "n": name.rstrip("*"),
-            "s": place.group(1) if place else text(cells["description"]),
+            # "*" verweist nur auf die Fußnote "Welche Maske … Infotafel"
+            "n": cells["title"].rstrip("*").strip(),
+            "s": cells["sauna"],
         }
-        if place:
-            entry["c"] = place.group(2)
-        # Tropfen: "2 - 3" ist eine Spanne, Einträge ganz ohne Tropfen sind Masken/Rituale
-        drops = [part.count("icon-tropfen") for part in cells.get("icon", "").split(" - ")]
-        drops = [count for count in drops if count]
+        if cells.get("temperature"):
+            entry["c"] = cells["temperature"].replace(" °C", "°C")
+        # Intensität in Tropfen, "to" > 0 ist eine Spanne; ohne Tropfen sind es Masken/Rituale
+        drops = [int(level) for level in (intensity_from, intensity_to) if int(level)]
         if drops:
             entry["i"] = drops
         else:
             entry["r"] = 1
-        # "*" und alles nach 20:10 Uhr findet nur bei langer Öffnung statt (Fußnoten der Seite)
-        if name.endswith("*") or entry["t"] > "20:10":
+        # "An Tagen mit Öffnungszeiten bis 21.00 Uhr findet der letzte Aufguss um 20.10 Uhr statt."
+        if entry["t"] > "20:10":
             entry["l"] = 1
         entries.append(entry)
     return entries
